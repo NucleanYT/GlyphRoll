@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Innocent-looking app icon: a lightning bolt on black -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M24,0 A24,24 0 1,1 23.99,0 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M27,8 L14,27 L23,27 L20,40 L34,20 L25,20 Z" />
+</vector>

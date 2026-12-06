@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Preview shown in the Glyph Toys list: a ring with a play button -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="96dp"
+    android:height="96dp"
+    android:viewportWidth="96"
+    android:viewportHeight="96">
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="6"
+        android:pathData="M48,8 A40,40 0 1,1 47.99,8 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M38,28 L70,48 L38,68 Z" />
+</vector>

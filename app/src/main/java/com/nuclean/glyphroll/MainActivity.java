@@ -5,13 +5,16 @@ import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
 import android.content.Intent;
+import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 import android.view.Gravity;
+import android.view.PixelCopy;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -27,8 +30,9 @@ import com.nothing.ketchum.Glyph;
 import com.nothing.ketchum.GlyphMatrixManager;
 
 /**
- * Open the app -> the back Glyph Matrix flashes, then scrolls
- * "NEVER GONNA GIVE YOU UP" while the video plays full screen.
+ * Open the app -> the back Glyph Matrix flashes, then the video plays full screen
+ * AND live on the Glyph Matrix (the middle of the video, shrunk to 13x13).
+ * If the video can't be mirrored, the matrix scrolls text instead.
  */
 public class MainActivity extends Activity {
 
@@ -36,10 +40,14 @@ public class MainActivity extends Activity {
     private static final String VIDEO_ID = "dQw4w9WgXcQ";
     private static final String VIDEO_URL = "https://www.youtube.com/watch?v=" + VIDEO_ID;
 
-    /** How fast the matrix animates (ms per frame). */
-    private static final long FRAME_MS = 90;
+    /** How fast the matrix updates (ms per frame, 80 = 12.5 fps). */
+    private static final long FRAME_MS = 80;
     /** Stop the matrix after the song is over (3:33) so it doesn't drain battery. */
-    private static final long MATRIX_MAX_MS = 215_000;
+    private static final long MATRIX_MAX_MS = 240_000;
+    /** Size of each screen grab before it's shrunk to 13x13 (3x3 pixels per LED). */
+    private static final int GRAB = 39;
+    /** If the grabs stay black this long, video mirroring isn't working: show text instead. */
+    private static final int MAX_BLANK_GRABS = 75; // ~6 s
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final MatrixArt.Animator animator =
@@ -53,6 +61,14 @@ public class MainActivity extends Activity {
     private int tick = 0;
     private long matrixStartedAt = 0;
 
+    // Video mirroring: grab the video from our own screen and show it on the matrix
+    private boolean videoPlaying = false;
+    private boolean mirrorBroken = false;
+    private boolean grabInFlight = false;
+    private int blankGrabs = 0;
+    private final Bitmap grabBitmap = Bitmap.createBitmap(GRAB, GRAB, Bitmap.Config.ARGB_8888);
+    private final int[] grabPixels = new int[GRAB * GRAB];
+
     private final Runnable matrixStep = new Runnable() {
         @Override
         public void run() {
@@ -61,17 +77,64 @@ public class MainActivity extends Activity {
                 stopMatrix();
                 return;
             }
-            if (glyphReady && glyph != null) {
-                try {
-                    glyph.setAppMatrixFrame(animator.frame(tick));
-                } catch (Exception e) {
-                    Log.w(TAG, "Couldn't draw on the Glyph Matrix", e);
-                }
+            if (videoPlaying && !mirrorBroken && !handedToYouTube) {
+                grabVideoFrame();          // the video itself on the Glyph
+            } else {
+                showFrame(animator.frame(tick)); // flash + scrolling text
+                tick++;
             }
-            tick++;
             handler.postDelayed(this, FRAME_MS);
         }
     };
+
+    private void showFrame(int[] frame) {
+        if (!glyphReady || glyph == null) return;
+        try {
+            glyph.setAppMatrixFrame(frame);
+        } catch (Exception e) {
+            Log.w(TAG, "Couldn't draw on the Glyph Matrix", e);
+        }
+    }
+
+    /** Copies the middle square of the playing video off the screen, shrinks it to 13x13. */
+    private void grabVideoFrame() {
+        if (grabInFlight || webView.getWidth() == 0) return;
+
+        // Where the 16:9 video sits inside the player (it's letterboxed to fit)
+        int[] loc = new int[2];
+        webView.getLocationInWindow(loc);
+        int vw = webView.getWidth(), vh = webView.getHeight();
+        int videoW, videoH;
+        if (vw * 9 >= vh * 16) { videoH = vh; videoW = vh * 16 / 9; }
+        else { videoW = vw; videoH = vw * 9 / 16; }
+        int side = Math.min(videoW, videoH); // square from the centre of the video
+        int left = loc[0] + (vw - side) / 2;
+        int top = loc[1] + (vh - side) / 2;
+        Rect src = new Rect(left, top, left + side, top + side);
+
+        grabInFlight = true;
+        try {
+            PixelCopy.request(getWindow(), src, grabBitmap, result -> {
+                grabInFlight = false;
+                if (result != PixelCopy.SUCCESS || !videoPlaying) return;
+                grabBitmap.getPixels(grabPixels, 0, GRAB, 0, 0, GRAB, GRAB);
+                int[] frame = MatrixArt.fromImage(grabPixels, GRAB, GRAB);
+                if (MatrixArt.isBlank(frame)) {
+                    if (++blankGrabs > MAX_BLANK_GRABS) {
+                        Log.w(TAG, "Screen grabs are black, falling back to text");
+                        mirrorBroken = true;
+                    }
+                } else {
+                    blankGrabs = 0;
+                }
+                showFrame(frame);
+            }, handler);
+        } catch (Exception e) {
+            grabInFlight = false;
+            Log.w(TAG, "PixelCopy failed, falling back to text", e);
+            mirrorBroken = true;
+        }
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -136,7 +199,9 @@ public class MainActivity extends Activity {
                 + "function onYouTubeIframeAPIReady(){"
                 + " new YT.Player('p',{events:{"
                 + "  onReady:function(e){e.target.unMute();e.target.setVolume(100);e.target.playVideo();},"
-                + "  onStateChange:function(e){if(e.data==1)playing=true;},"
+                + "  onStateChange:function(e){"
+                + "   if(e.data==1){playing=true;GlyphRoll.playing(true);}"
+                + "   else if(e.data==0||e.data==2){GlyphRoll.playing(false);}},"
                 + "  onError:function(){GlyphRoll.fallback();}"
                 + " }});"
                 + "}"
@@ -155,6 +220,15 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void fallback() {
             handler.post(MainActivity.this::openInYouTube);
+        }
+
+        /** Video started (true) or paused/ended (false). */
+        @JavascriptInterface
+        public void playing(boolean isPlaying) {
+            handler.post(() -> {
+                videoPlaying = isPlaying;
+                blankGrabs = 0;
+            });
         }
     }
 

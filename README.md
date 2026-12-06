@@ -7,10 +7,11 @@ A rickroll prank app + Glyph Toy for the **Nothing Phone (4a) Pro** (13×13 Glyp
 **Open the app** (shows up as "Glyph Boost"):
 1. The screen says **YOU JUST GOT RICKROLLED**, the back Glyph Matrix blinks.
 2. *Never Gonna Give You Up* starts playing full screen with sound.
-3. The back matrix scrolls `YOU GOT RICKROLLED! NEVER GONNA GIVE YOU UP` with a light running around the edge.
+3. **The video plays on the back Glyph Matrix too**: the app copies the middle of the video off its own screen ~12 times a second and shrinks it to 13×13.
+   (If that can't work on a phone, the matrix scrolls `YOU GOT RICKROLLED! NEVER GONNA GIVE YOU UP` instead.)
 4. If the in-app player can't play (no internet, YouTube blocks it), it opens the video in the YouTube app instead.
 
-**Glyph Toy "Rickroll"**: scrolls `NEVER GONNA GIVE YOU UP` on the back when the phone is face down.
+**Glyph Toy "Rickroll"**: (the screen is off when face down, so there's no video to mirror) scrolls `NEVER GONNA GIVE YOU UP` on the back when the phone is face down.
 
 ## Build it (GitHub Actions — easiest)
 

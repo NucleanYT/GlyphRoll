@@ -167,13 +167,68 @@ public final class MatrixArt {
         }
     }
 
+    // ---------------------------------------------------------------------
+
+    /**
+     * Shrinks a small square ARGB image (e.g. a screenshot of the video) to a
+     * 13x13 matrix frame. Contrast is stretched per frame so faces/shapes stay
+     * visible on the LEDs; very dark frames stay dark.
+     */
+    public static int[] fromImage(int[] argb, int w, int h) {
+        float[] lum = new float[SIZE * SIZE];
+        for (int cy = 0; cy < SIZE; cy++) {
+            int y0 = cy * h / SIZE, y1 = Math.max(y0 + 1, (cy + 1) * h / SIZE);
+            for (int cx = 0; cx < SIZE; cx++) {
+                int x0 = cx * w / SIZE, x1 = Math.max(x0 + 1, (cx + 1) * w / SIZE);
+                float sum = 0;
+                int n = 0;
+                for (int y = y0; y < y1; y++)
+                    for (int x = x0; x < x1; x++) {
+                        int c = argb[y * w + x];
+                        int r = (c >> 16) & 0xFF, g = (c >> 8) & 0xFF, b = c & 0xFF;
+                        sum += 0.299f * r + 0.587f * g + 0.114f * b;
+                        n++;
+                    }
+                lum[cy * SIZE + cx] = sum / n;
+            }
+        }
+
+        float min = 255, max = 0;
+        for (int y = 0; y < SIZE; y++)
+            for (int x = 0; x < SIZE; x++)
+                if (isLed(x, y)) {
+                    float l = lum[y * SIZE + x];
+                    min = Math.min(min, l);
+                    max = Math.max(max, l);
+                }
+        boolean stretch = max - min >= 24; // flat/dark frames aren't stretched
+
+        int[] out = new int[SIZE * SIZE];
+        for (int y = 0; y < SIZE; y++)
+            for (int x = 0; x < SIZE; x++) {
+                if (!isLed(x, y)) continue;
+                float l = lum[y * SIZE + x];
+                float v = stretch ? (l - min) / (max - min) : l / 255f;
+                v = (float) Math.pow(v, 1.6); // LEDs look brighter than screens
+                int b = Math.round(v * FULL);
+                out[y * SIZE + x] = b < FULL / 25 ? 0 : b; // cut faint noise
+            }
+        return out;
+    }
+
+    /** True if every LED in the frame is off. */
+    public static boolean isBlank(int[] frame) {
+        for (int v : frame) if (v != 0) return false;
+        return true;
+    }
+
     /** Text-art preview of a frame (handy for testing on a computer). */
     public static String preview(int[] f) {
         StringBuilder sb = new StringBuilder();
         for (int y = 0; y < SIZE; y++) {
             for (int x = 0; x < SIZE; x++) {
                 int v = f[y * SIZE + x];
-                sb.append(!isLed(x, y) ? "  " : v >= FULL ? "##" : v > 0 ? "++" : ". ");
+                sb.append(!isLed(x, y) ? "  " : v >= FULL * 2 / 3 ? "##" : v >= FULL / 4 ? "++" : v > 0 ? "--" : ". ");
             }
             sb.append('\n');
         }

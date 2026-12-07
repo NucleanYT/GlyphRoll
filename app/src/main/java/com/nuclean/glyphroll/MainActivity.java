@@ -5,16 +5,17 @@ import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
 import android.content.Intent;
-import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Rect;
+import android.media.projection.MediaProjectionConfig;
+import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.Gravity;
-import android.view.PixelCopy;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -30,24 +31,26 @@ import com.nothing.ketchum.Glyph;
 import com.nothing.ketchum.GlyphMatrixManager;
 
 /**
- * Open the app -> the back Glyph Matrix flashes, then the video plays full screen
- * AND live on the Glyph Matrix (the middle of the video, shrunk to 13x13).
- * If the video can't be mirrored, the matrix scrolls text instead.
+ * Open the app -> Android asks once to allow screen recording -> the video
+ * plays full screen AND live on the back Glyph Matrix, upright or sideways.
+ * (Screen recording is how the app "sees" the video to copy it to the Glyph.)
+ * If recording isn't allowed, the matrix scrolls text instead.
  */
 public class MainActivity extends Activity {
 
     private static final String TAG = "GlyphRoll";
     private static final String VIDEO_ID = "dQw4w9WgXcQ";
     private static final String VIDEO_URL = "https://www.youtube.com/watch?v=" + VIDEO_ID;
+    private static final int REQ_MIRROR = 42;
 
-    /** How fast the matrix updates (ms per frame, 80 = 12.5 fps). */
-    private static final long FRAME_MS = 80;
+    /** How fast the matrix updates (ms per frame, 70 = ~14 fps). */
+    private static final long FRAME_MS = 70;
     /** Stop the matrix after the song is over (3:33) so it doesn't drain battery. */
     private static final long MATRIX_MAX_MS = 240_000;
-    /** Size of each screen grab before it's shrunk to 13x13 (3x3 pixels per LED). */
-    private static final int GRAB = 39;
-    /** If the grabs stay black this long, video mirroring isn't working: show text instead. */
-    private static final int MAX_BLANK_GRABS = 75; // ~6 s
+    /** Keep showing the video through dark moments up to this long before showing text. */
+    private static final long DARK_GRACE_MS = 2500;
+    /** If the video hasn't started this long after the app is in front, use the YouTube app. */
+    private static final long PLAY_TIMEOUT_MS = 12_000;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final MatrixArt.Animator animator =
@@ -58,16 +61,10 @@ public class MainActivity extends Activity {
     private boolean glyphReady = false;
     private boolean matrixRunning = false;
     private boolean handedToYouTube = false;
+    private boolean videoStarted = false;
     private int tick = 0;
     private long matrixStartedAt = 0;
-
-    // Video mirroring: grab the video from our own screen and show it on the matrix
-    private boolean videoPlaying = false;
-    private boolean mirrorBroken = false;
-    private boolean grabInFlight = false;
-    private int blankGrabs = 0;
-    private final Bitmap grabBitmap = Bitmap.createBitmap(GRAB, GRAB, Bitmap.Config.ARGB_8888);
-    private final int[] grabPixels = new int[GRAB * GRAB];
+    private long lastVideoOnGlyphAt = 0;
 
     private final Runnable matrixStep = new Runnable() {
         @Override
@@ -77,64 +74,24 @@ public class MainActivity extends Activity {
                 stopMatrix();
                 return;
             }
-            if (videoPlaying && !mirrorBroken && !handedToYouTube) {
-                grabVideoFrame();          // the video itself on the Glyph
+            long now = SystemClock.uptimeMillis();
+            int[] video = MirrorService.latestFrame;
+            boolean fresh = video != null && now - MirrorService.latestAt < 500;
+            if (fresh && !MatrixArt.isBlank(video)) lastVideoOnGlyphAt = now;
+
+            if (fresh && now - lastVideoOnGlyphAt < DARK_GRACE_MS) {
+                showFrame(video);                  // the video on the Glyph
             } else {
-                showFrame(animator.frame(tick)); // flash + scrolling text
+                showFrame(animator.frame(tick));   // flash + scrolling text
                 tick++;
             }
             handler.postDelayed(this, FRAME_MS);
         }
     };
 
-    private void showFrame(int[] frame) {
-        if (!glyphReady || glyph == null) return;
-        try {
-            glyph.setAppMatrixFrame(frame);
-        } catch (Exception e) {
-            Log.w(TAG, "Couldn't draw on the Glyph Matrix", e);
-        }
-    }
-
-    /** Copies the middle square of the playing video off the screen, shrinks it to 13x13. */
-    private void grabVideoFrame() {
-        if (grabInFlight || webView.getWidth() == 0) return;
-
-        // Where the 16:9 video sits inside the player (it's letterboxed to fit)
-        int[] loc = new int[2];
-        webView.getLocationInWindow(loc);
-        int vw = webView.getWidth(), vh = webView.getHeight();
-        int videoW, videoH;
-        if (vw * 9 >= vh * 16) { videoH = vh; videoW = vh * 16 / 9; }
-        else { videoW = vw; videoH = vw * 9 / 16; }
-        int side = Math.min(videoW, videoH); // square from the centre of the video
-        int left = loc[0] + (vw - side) / 2;
-        int top = loc[1] + (vh - side) / 2;
-        Rect src = new Rect(left, top, left + side, top + side);
-
-        grabInFlight = true;
-        try {
-            PixelCopy.request(getWindow(), src, grabBitmap, result -> {
-                grabInFlight = false;
-                if (result != PixelCopy.SUCCESS || !videoPlaying) return;
-                grabBitmap.getPixels(grabPixels, 0, GRAB, 0, 0, GRAB, GRAB);
-                int[] frame = MatrixArt.fromImage(grabPixels, GRAB, GRAB);
-                if (MatrixArt.isBlank(frame)) {
-                    if (++blankGrabs > MAX_BLANK_GRABS) {
-                        Log.w(TAG, "Screen grabs are black, falling back to text");
-                        mirrorBroken = true;
-                    }
-                } else {
-                    blankGrabs = 0;
-                }
-                showFrame(frame);
-            }, handler);
-        } catch (Exception e) {
-            grabInFlight = false;
-            Log.w(TAG, "PixelCopy failed, falling back to text", e);
-            mirrorBroken = true;
-        }
-    }
+    private final Runnable playTimeout = () -> {
+        if (!videoStarted) openInYouTube();
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -168,6 +125,7 @@ public class MainActivity extends Activity {
 
         setUpPlayer();
         startMatrix();
+        askToMirror();
     }
 
     // ------------------------------------------------------------ video
@@ -191,7 +149,6 @@ public class MainActivity extends Activity {
                 + "?enablejsapi=1&autoplay=1&playsinline=1&controls=0&rel=0&fs=0"
                 + "&origin=https%3A%2F%2Fcom.nuclean.glyphroll'></iframe>"
                 + "<script>"
-                + "var playing=false;"
                 + "var tag=document.createElement('script');"
                 + "tag.src='https://www.youtube.com/iframe_api';"
                 + "tag.onerror=function(){GlyphRoll.fallback();};"
@@ -199,14 +156,10 @@ public class MainActivity extends Activity {
                 + "function onYouTubeIframeAPIReady(){"
                 + " new YT.Player('p',{events:{"
                 + "  onReady:function(e){e.target.unMute();e.target.setVolume(100);e.target.playVideo();},"
-                + "  onStateChange:function(e){"
-                + "   if(e.data==1){playing=true;GlyphRoll.playing(true);}"
-                + "   else if(e.data==0||e.data==2){GlyphRoll.playing(false);}},"
+                + "  onStateChange:function(e){if(e.data==1)GlyphRoll.started();},"
                 + "  onError:function(){GlyphRoll.fallback();}"
                 + " }});"
                 + "}"
-                // If nothing is playing after 10 s, open the YouTube app instead
-                + "setTimeout(function(){if(!playing)GlyphRoll.fallback();},10000);"
                 + "</script></body></html>";
 
         // An https base URL makes the WebView send a proper origin/referrer,
@@ -215,20 +168,16 @@ public class MainActivity extends Activity {
                 "text/html", "utf-8", null);
     }
 
-    /** Called from the web page if the in-app player can't play. */
+    /** Called from the web page. */
     private class Bridge {
         @JavascriptInterface
         public void fallback() {
             handler.post(MainActivity.this::openInYouTube);
         }
 
-        /** Video started (true) or paused/ended (false). */
         @JavascriptInterface
-        public void playing(boolean isPlaying) {
-            handler.post(() -> {
-                videoPlaying = isPlaying;
-                blankGrabs = 0;
-            });
+        public void started() {
+            handler.post(() -> videoStarted = true);
         }
     }
 
@@ -240,6 +189,41 @@ public class MainActivity extends Activity {
             startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(VIDEO_URL)));
         } catch (ActivityNotFoundException e) {
             Log.w(TAG, "No app can open YouTube links", e);
+        }
+    }
+
+    // ------------------------------------------------- screen recording
+
+    /** Shows Android's "Start recording?" popup (whole screen only). */
+    private void askToMirror() {
+        try {
+            MediaProjectionManager mpm = getSystemService(MediaProjectionManager.class);
+            Intent ask = mpm.createScreenCaptureIntent(
+                    MediaProjectionConfig.createConfigForDefaultDisplay());
+            startActivityForResult(ask, REQ_MIRROR);
+        } catch (Exception e) {
+            Log.w(TAG, "Screen recording not available", e);
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_MIRROR) return;
+        if (resultCode != RESULT_OK || data == null) {
+            Log.i(TAG, "Screen recording declined: the Glyph shows text");
+            return;
+        }
+        Rect screen = getWindowManager().getMaximumWindowMetrics().getBounds();
+        Intent start = new Intent(this, MirrorService.class)
+                .putExtra(MirrorService.EXTRA_CODE, resultCode)
+                .putExtra(MirrorService.EXTRA_DATA, data)
+                .putExtra(MirrorService.EXTRA_W, screen.width())
+                .putExtra(MirrorService.EXTRA_H, screen.height());
+        try {
+            startForegroundService(start);
+        } catch (Exception e) {
+            Log.w(TAG, "Couldn't start the mirror", e);
         }
     }
 
@@ -269,15 +253,29 @@ public class MainActivity extends Activity {
             Log.w(TAG, "Glyph Matrix not available", e);
             glyph = null;
         }
+        startMatrixLoop();
+    }
+
+    private void startMatrixLoop() {
+        if (matrixRunning) return;
         matrixRunning = true;
         matrixStartedAt = System.currentTimeMillis();
-        tick = 0;
         handler.post(matrixStep);
+    }
+
+    private void showFrame(int[] frame) {
+        if (!glyphReady || glyph == null) return;
+        try {
+            glyph.setAppMatrixFrame(frame);
+        } catch (Exception e) {
+            Log.w(TAG, "Couldn't draw on the Glyph Matrix", e);
+        }
     }
 
     private void stopMatrix() {
         matrixRunning = false;
         handler.removeCallbacks(matrixStep);
+        stopService(new Intent(this, MirrorService.class)); // stop screen recording
         if (glyph != null) {
             try {
                 glyph.closeAppMatrix();
@@ -290,11 +288,25 @@ public class MainActivity extends Activity {
     // -------------------------------------------------------- lifecycle
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        // Only count down while the app is actually in front (not behind the popup)
+        handler.removeCallbacks(playTimeout);
+        if (!videoStarted && !handedToYouTube) handler.postDelayed(playTimeout, PLAY_TIMEOUT_MS);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        handler.removeCallbacks(playTimeout);
+    }
+
+    @Override
     protected void onStop() {
         super.onStop();
         // Leaving the app stops the prank — unless we just handed the video to
-        // the YouTube app, then the matrix keeps going until the song ends.
-        if (!handedToYouTube) {
+        // the YouTube app, then the Glyph keeps mirroring it until the song ends.
+        if (!handedToYouTube && !isChangingConfigurations()) {
             webView.onPause();
             stopMatrix();
         }
@@ -305,15 +317,8 @@ public class MainActivity extends Activity {
         super.onRestart();
         if (!handedToYouTube) {
             webView.onResume();
-            if (!matrixRunning) startMatrixLoopOnly();
+            startMatrixLoop();
         }
-    }
-
-    /** Restart the animation without re-binding to the Glyph service. */
-    private void startMatrixLoopOnly() {
-        matrixRunning = true;
-        matrixStartedAt = System.currentTimeMillis();
-        handler.post(matrixStep);
     }
 
     @Override

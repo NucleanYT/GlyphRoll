@@ -5,6 +5,9 @@
     <uses-permission android:name="com.nothing.ketchum.permission.ENABLE" />
     <!-- Needed to stream the video -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Screen recording (to copy the video onto the Glyph) runs as a foreground service -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
 
     <application
         android:icon="@drawable/ic_app"
@@ -21,13 +24,18 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:screenOrientation="sensorLandscape"
-            android:configChanges="orientation|screenSize|keyboardHidden">
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Records the screen at low res and turns the video into Glyph frames -->
+        <service
+            android:name=".MirrorService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
 
         <!-- The Glyph Toy (Always-on toy for Phone (4a) Pro) -->
         <service
